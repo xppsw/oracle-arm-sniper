@@ -7,6 +7,7 @@ on:
 
 permissions:
   actions: write
+  issues: write
 
 jobs:
   sniper:
@@ -66,6 +67,30 @@ jobs:
               -o /dev/null -w "[DISABLE] HTTP %{http_code}\n" || echo "[DISABLE] request failed"
           }
 
+          issue_exists() {
+            curl -sS -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/issues?state=all&per_page=100" \
+              | jq -e --arg t "$1" '[.[]? | select(type == "object" and .title == $t)] | length > 0' > /dev/null 2>&1
+          }
+
+          open_issue() {
+            if issue_exists "$1"; then
+              echo "[ISSUE] same title already exists, skip"
+              return 0
+            fi
+            echo "[ISSUE] opening: $1"
+            jq -n --arg t "$1" --arg b "$2" '{title: $t, body: $b}' > /tmp/issue.json
+            curl -sS -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/issues" \
+              -d @/tmp/issue.json -o /dev/null -w "[ISSUE] HTTP %{http_code}\n" || echo "[ISSUE] request failed"
+          }
+
           mkdir -p ~/.ssh
           echo "${SSH_PUB_KEY}" > ~/.ssh/id_rsa_oracle.pub
 
@@ -74,6 +99,7 @@ jobs:
           if [ "${EXISTING:-0}" -gt 0 ]; then
             echo "[SKIP] already have an ARM instance, exiting."
             disable_workflow
+            open_issue "Oracle ARM 抢机：已经有一台 A1 实例了" "检测到已有 VM.Standard.A1.Flex 实例，workflow 已自动禁用，不再调用。"
             exit 0
           fi
 
@@ -103,6 +129,7 @@ jobs:
                 --display-name "SNIPER-$(date +%m%d_%H%M)"; then
                 echo "[SUCCESS] ARM instance created in $ad"
                 disable_workflow
+                open_issue "Oracle ARM 抢机：抢到实例了" "在 $ad 用 VM.Standard.A1.Flex（2 OCPU / 12 GB）创建了实例，workflow 已自动禁用。去 Oracle 控制台 → Compute → Instances 看看，用 ssh 连它吧。"
                 exit 0
               else
                 echo "[FAIL] $ad: no capacity or error"
