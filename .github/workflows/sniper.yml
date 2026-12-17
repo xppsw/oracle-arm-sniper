@@ -3,7 +3,7 @@ name: Oracle ARM Instance Sniper
 on:
   workflow_dispatch:
   schedule:
-    - cron: '7,37 * * * *'
+    - cron: '* * * * *'
 
 permissions:
   actions: write
