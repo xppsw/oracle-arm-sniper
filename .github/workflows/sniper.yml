@@ -5,6 +5,9 @@ on:
   schedule:
     - cron: '7,37 * * * *'
 
+permissions:
+  actions: write
+
 jobs:
   sniper:
     name: ARM Instance Sniper
@@ -47,9 +50,21 @@ jobs:
           chmod 600 ~/.oci/key.pem ~/.oci/config
 
       - name: Sniper Loop
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           export OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING=True
           START_TIME=$(date +%s)
+
+          disable_workflow() {
+            echo "[DISABLE] disabling this workflow so it stops calling"
+            curl -sS -X PUT \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/sniper.yml/disable" \
+              -o /dev/null -w "[DISABLE] HTTP %{http_code}\n" || echo "[DISABLE] request failed"
+          }
 
           mkdir -p ~/.ssh
           echo "${SSH_PUB_KEY}" > ~/.ssh/id_rsa_oracle.pub
@@ -58,6 +73,7 @@ jobs:
           echo "[CHECK] existing A1.Flex instances: ${EXISTING:-0}"
           if [ "${EXISTING:-0}" -gt 0 ]; then
             echo "[SKIP] already have an ARM instance, exiting."
+            disable_workflow
             exit 0
           fi
 
@@ -86,6 +102,7 @@ jobs:
                 --assign-public-ip true \
                 --display-name "SNIPER-$(date +%m%d_%H%M)"; then
                 echo "[SUCCESS] ARM instance created in $ad"
+                disable_workflow
                 exit 0
               else
                 echo "[FAIL] $ad: no capacity or error"
