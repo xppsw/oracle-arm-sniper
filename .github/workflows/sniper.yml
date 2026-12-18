@@ -111,13 +111,13 @@ jobs:
           while true; do
             CURRENT_TIME=$(date +%s)
             ELAPSED=$(( CURRENT_TIME - START_TIME ))
-            if [ $ELAPSED -gt 120 ]; then
-              echo "[TIMEOUT] reached 120s limit. Exiting."
+            if [ $ELAPSED -gt 420 ]; then
+              echo "[TIMEOUT] reached 420s limit. Exiting."
               exit 0
             fi
             for ad in $AD_LIST; do
               echo "[TRY] $ad | Elapsed: ${ELAPSED}s"
-              if oci compute instance launch \
+              if timeout 40 oci compute instance launch \
                 --availability-domain "$ad" \
                 --compartment-id "${OCI_TENANCY}" \
                 --shape "VM.Standard.A1.Flex" \
