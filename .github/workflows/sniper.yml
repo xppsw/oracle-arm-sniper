@@ -115,7 +115,7 @@ jobs:
             fi
             for ad in $AD_LIST; do
               echo "[TRY] $ad | Elapsed: ${ELAPSED}s"
-              if timeout 180 oci compute instance launch \
+              if LAUNCH_OUT=$(timeout 180 oci compute instance launch \
                 --availability-domain "$ad" \
                 --compartment-id "${OCI_TENANCY}" \
                 --shape "VM.Standard.A1.Flex" \
@@ -124,15 +124,22 @@ jobs:
                 --subnet-id "${SUBNET_ID}" \
                 --ssh-authorized-keys-file ~/.ssh/id_rsa_oracle.pub \
                 --assign-public-ip true \
-                --display-name "SNIPER-$(date +%m%d_%H%M)"; then
+                --display-name "SNIPER-$(date +%m%d_%H%M)" 2>&1); then
+                echo "$LAUNCH_OUT"
                 echo "[SUCCESS] ARM instance created in $ad"
                 disable_workflow
                 open_issue "Oracle ARM 抢机：抢到实例了" "在 $ad 用 VM.Standard.A1.Flex（2 OCPU / 12 GB）创建了实例，workflow 已自动禁用。去 Oracle 控制台 → Compute → Instances 看看，用 ssh 连它吧。"
                 exit 0
               else
-                echo "[FAIL] $ad: no capacity or error"
+                echo "$LAUNCH_OUT"
+                if echo "$LAUNCH_OUT" | grep -q "TooManyRequests"; then
+                  echo "[THROTTLED] 429 Too many requests - sleeping 90s"
+                  sleep 90
+                else
+                  echo "[FAIL] $ad: no capacity or error"
+                fi
               fi
-              sleep 5
+              sleep $((40 + RANDOM % 31))
             done
-            sleep 20
+            sleep $((60 + RANDOM % 31))
           done
