@@ -1,0 +1,144 @@
+name: Oracle AMD Instance Sniper
+
+on:
+  workflow_dispatch:
+
+permissions:
+  actions: write
+  issues: write
+
+jobs:
+  sniper-amd:
+    name: AMD Instance Sniper
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency:
+      group: ${{ github.workflow }}
+      cancel-in-progress: false
+
+    env:
+      OCI_TENANCY: ${{ secrets.TENANCY_OCID }}
+      OCI_REGION: ${{ secrets.REGION }}
+      SUBNET_ID: ${{ secrets.SUBNET_ID }}
+      SSH_PUB_KEY: ${{ secrets.USER_SSH_PUB_KEY }}
+
+    steps:
+      - name: Install OCI CLI
+        run: |
+          curl -L -o install.sh https://raw.githubusercontent.com/oracle/oci-cli/master/scripts/install/install.sh
+          chmod +x install.sh
+          ./install.sh --accept-all-defaults
+          echo "/home/runner/bin" >> $GITHUB_PATH
+
+      - name: Setup OCI Config
+        env:
+          OCI_USER: ${{ secrets.USER_OCID }}
+          OCI_FP: ${{ secrets.FINGERPRINT }}
+          OCI_PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.oci
+          cat > ~/.oci/config <<EOF
+          [DEFAULT]
+          user=${OCI_USER}
+          fingerprint=${OCI_FP}
+          tenancy=${OCI_TENANCY}
+          region=${OCI_REGION}
+          key_file=~/.oci/key.pem
+          EOF
+          printf '%s\n' "${OCI_PRIVATE_KEY}" > ~/.oci/key.pem
+          chmod 600 ~/.oci/key.pem ~/.oci/config
+
+      - name: AMD Sniper Loop
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          export OCI_CLI_SUPPRESS_FILE_PERMISSIONS_WARNING=True
+          START_TIME=$(date +%s)
+          AD="PzvX:AP-SINGAPORE-1-AD-1"
+          IMAGE_ID="ocid1.image.oc1.ap-singapore-1.aaaaaaaateoujg2zwagvxdw6vhh5gh3s3gvcoi3poqtteuv4ygy47yzqgwnq"
+          MAX_MICRO=2
+
+          disable_workflow() {
+            echo "[DISABLE] disabling this workflow so it stops calling"
+            curl -sS -X PUT \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/actions/workflows/sniper-amd.yml/disable" \
+              -o /dev/null -w "[DISABLE] HTTP %{http_code}\n" || echo "[DISABLE] request failed"
+          }
+
+          issue_exists() {
+            curl -sS -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/issues?state=all&per_page=100" \
+              | jq -e --arg t "$1" '[.[]? | select(type == "object" and .title == $t)] | length > 0' > /dev/null 2>&1
+          }
+
+          open_issue() {
+            if issue_exists "$1"; then
+              echo "[ISSUE] same title already exists, skip"
+              return 0
+            fi
+            echo "[ISSUE] opening: $1"
+            jq -n --arg t "$1" --arg b "$2" '{title: $t, body: $b}' > /tmp/issue.json
+            curl -sS -X POST \
+              -H "Authorization: Bearer ${GH_TOKEN}" \
+              -H "Accept: application/vnd.github+json" \
+              -H "Content-Type: application/json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "https://api.github.com/repos/${GITHUB_REPOSITORY}/issues" \
+              -d @/tmp/issue.json -o /dev/null -w "[ISSUE] HTTP %{http_code}\n" || echo "[ISSUE] request failed"
+          }
+
+          mkdir -p ~/.ssh
+          echo "${SSH_PUB_KEY}" > ~/.ssh/id_rsa_oracle.pub
+
+          COUNT=$(oci compute instance list --compartment-id "${OCI_TENANCY}" --all 2>/dev/null | jq '[.data[]? | select(.shape == "VM.Standard.E2.1.Micro")] | length' || echo 0)
+          COUNT=${COUNT:-0}
+          echo "[CHECK] existing E2.1.Micro instances: ${COUNT}"
+          if [ "${COUNT}" -ge "${MAX_MICRO}" ]; then
+            echo "[SKIP] already have ${MAX_MICRO} micro instances, exiting."
+            disable_workflow
+            open_issue "Oracle AMD 抢机：已经有 ${MAX_MICRO} 台 E2.1.Micro 了" "检测到已有 ${COUNT} 台 VM.Standard.E2.1.Micro 实例，workflow 已自动禁用，不再调用。"
+            exit 0
+          fi
+
+          while true; do
+            CURRENT_TIME=$(date +%s)
+            ELAPSED=$(( CURRENT_TIME - START_TIME ))
+            if [ $((ELAPSED + 180)) -gt 420 ]; then
+              echo "[TIMEOUT] reached 420s limit. Exiting."
+              exit 0
+            fi
+            echo "[TRY] ${AD} | Elapsed: ${ELAPSED}s"
+            NAME="AMD-$(date +%m%d_%H%M)"
+            if LAUNCH_OUT=$(timeout 180 oci compute instance launch \
+              --availability-domain "$AD" \
+              --compartment-id "${OCI_TENANCY}" \
+              --shape "VM.Standard.E2.1.Micro" \
+              --image-id "$IMAGE_ID" \
+              --subnet-id "${SUBNET_ID}" \
+              --ssh-authorized-keys-file ~/.ssh/id_rsa_oracle.pub \
+              --assign-public-ip true \
+              --display-name "$NAME" 2>&1); then
+              echo "$LAUNCH_OUT"
+              COUNT=$((COUNT + 1))
+              echo "[SUCCESS] AMD micro instance created in $AD (${COUNT}/${MAX_MICRO})"
+              open_issue "Oracle AMD 抢机：抢到第 ${COUNT} 台了" "在 $AD 用 VM.Standard.E2.1.Micro 创建了实例 ${NAME}（第 ${COUNT} 台，最多 ${MAX_MICRO} 台）。去 Oracle 控制台 → Compute → Instances 看看。"
+              if [ "${COUNT}" -ge "${MAX_MICRO}" ]; then
+                disable_workflow
+                exit 0
+              fi
+            else
+              echo "$LAUNCH_OUT"
+              if echo "$LAUNCH_OUT" | grep -q "TooManyRequests"; then
+                echo "[THROTTLED] 429 Too many requests - sleeping 90s"
+                sleep 90
+              else
+                echo "[FAIL] no capacity or error"
+              fi
+            fi
+            sleep $((40 + RANDOM % 31))
+          done
